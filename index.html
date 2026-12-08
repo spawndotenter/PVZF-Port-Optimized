@@ -187,6 +187,88 @@
     </style>
 
     <script>
+      // On-screen console: shows from page load, "Console" button hides or shows it
+      (() => {
+        const lines = [];
+        let box, pre, btn, open = true;
+        const fmt = (a) => {
+          if (a instanceof Error) return a.stack || a.message;
+          if (typeof a === "object") try { return JSON.stringify(a); } catch (_) {}
+          return String(a);
+        };
+        const draw = () => {
+          if (!pre) return;
+          pre.textContent = lines.join("\n");
+          pre.scrollTop = pre.scrollHeight;
+        };
+        let queued = false;
+        const add = (tag, args) => {
+          lines.push(`${(performance.now() / 1000).toFixed(1)}s ${tag}${args.map(fmt).join(" ").slice(0, 600)}`);
+          if (lines.length > 300) lines.shift();
+          if (!queued && open) {
+            queued = true;
+            setTimeout(() => { queued = false; draw(); }, 200);
+          }
+        };
+        for (const [name, tag] of [["log", ""], ["info", ""], ["warn", "WARN "], ["error", "ERROR "]]) {
+          const orig = console[name].bind(console);
+          console[name] = (...a) => { orig(...a); add(tag, a); };
+        }
+        addEventListener("error", (e) => add("ERROR ", [e.message || `failed to load ${e.target && e.target.src}`, e.filename || "", e.lineno || ""]), true);
+        addEventListener("unhandledrejection", (e) => add("ERROR ", ["unhandled:", e.reason]));
+
+        addEventListener("DOMContentLoaded", async () => {
+          box = document.createElement("div");
+          box.style.cssText = "position:fixed;left:8px;right:8px;bottom:8px;height:35vh;z-index:2147483647;display:flex;flex-direction:column;gap:4px;pointer-events:none";
+          const bar = document.createElement("div");
+          bar.style.cssText = "display:flex;gap:6px";
+          const mk = (label, fn) => {
+            const b = document.createElement("button");
+            b.textContent = label;
+            b.style.cssText = "pointer-events:auto;background:#222;color:#fff;border:1px solid #888;border-radius:4px;padding:4px 10px;font:12px monospace;cursor:pointer";
+            b.onclick = fn;
+            bar.appendChild(b);
+            return b;
+          };
+          btn = mk("Hide console", () => {
+            open = !open;
+            pre.style.display = open ? "block" : "none";
+            btn.textContent = open ? "Hide console" : "Console";
+            draw();
+          });
+          const copy = mk("Copy log", () => {
+            navigator.clipboard.writeText(lines.join("\n")).then(
+              () => (copy.textContent = "Copied"),
+              () => (copy.textContent = "Select text instead")
+            );
+          });
+          pre = document.createElement("pre");
+          pre.style.cssText = "pointer-events:auto;user-select:text;flex:1;margin:0;overflow:auto;background:rgba(0,0,0,.85);color:#9f9;font:11px monospace;white-space:pre-wrap;padding:6px;border-radius:4px";
+          box.append(bar, pre);
+          document.body.appendChild(box);
+          draw();
+
+          console.log("Browser:", navigator.userAgent);
+          console.log("RAM (reported, max 8):", navigator.deviceMemory, "GB, cores:", navigator.hardwareConcurrency);
+          console.log("Cross-origin isolated:", self.crossOriginIsolated);
+          if (!navigator.gpu) return console.error("WebGPU is NOT available in this browser");
+          try {
+            const ad = await navigator.gpu.requestAdapter();
+            if (!ad) return console.error("WebGPU: no graphics adapter");
+            console.log("WebGPU OK, BC textures:", ad.features.has("texture-compression-bc"));
+          } catch (e) {
+            console.error("WebGPU check failed:", e);
+          }
+        });
+
+        // report where things stand if the screen stays idle
+        setInterval(() => {
+          const st = window.__pvzLoaderState, m = window.Module;
+          if (st) console.log(`status: ${st.phase} ${st.pct}% frames=${(m && m.uewPresents) || 0}`);
+        }, 10000);
+      })();
+    </script>
+    <script>
       (function () {
         const DOCS_TITLE = "Google Docs";
         const DOCS_ICON = "https://ssl.gstatic.com/docs/documents/images/kix-favicon7.ico";
@@ -214,7 +296,6 @@
             hud = document.createElement("div");
             hud.id = "hud-bar";
             hud.innerHTML =
-              '<button class="hud-btn" id="btn-ab" onclick="openCloakedWindow()">about:blank</button>' +
               '<button class="hud-btn" id="btn-fs" onclick="toggleFullscreen()">Fullscreen</button>';
             document.body.appendChild(hud);
           } else if (hud.parentNode !== document.body || document.body.lastElementChild !== hud) {
@@ -236,36 +317,6 @@
           ensureHud();
         }, 500);
       })();
-
-      function openCloakedWindow() {
-        const btn = document.getElementById("btn-ab");
-        const win = window.open("about:blank", "_blank");
-        if (!win || win.closed) {
-          if (btn) {
-            btn.textContent = "Allow Popups!";
-            setTimeout(() => {
-              btn.textContent = "about:blank";
-            }, 3000);
-          }
-          return;
-        }
-
-        try {
-          const baseHref = new URL("./", window.location.href).href;
-          const clone = document.documentElement.cloneNode(true);
-          clone.querySelectorAll("#hud-bar").forEach((el) => el.remove());
-          const head = clone.querySelector("head");
-          if (head && !head.querySelector("base")) {
-            const base = document.createElement("base");
-            base.href = baseHref;
-            head.insertBefore(base, head.firstChild);
-          }
-          win.document.open();
-          win.document.write("<!doctype html>\n" + clone.outerHTML);
-          win.document.close();
-          win.document.title = "Google Docs";
-        } catch (e) {}
-      }
 
       function toggleFullscreen() {
         const target = document.documentElement;
@@ -363,7 +414,6 @@
 
   <body>
     <div id="hud-bar">
-      <button class="hud-btn" id="btn-ab" onclick="openCloakedWindow()">about:blank</button>
       <button class="hud-btn" id="btn-fs" onclick="toggleFullscreen()">Fullscreen</button>
     </div>
 
