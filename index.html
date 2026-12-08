@@ -367,7 +367,7 @@
       <button class="hud-btn" id="btn-fs" onclick="toggleFullscreen()">Fullscreen</button>
     </div>
 
-    <canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
+    <canvas id="canvas" width="854" height="480" tabindex="0"></canvas>
 
     <div id="status-wrap">
       <div id="status-card">
@@ -507,9 +507,9 @@
           "-window-mode",
           "windowed",
           "-screen-width",
-          "1280",
+          "854",
           "-screen-height",
-          "720",
+          "480",
           "-logFile",
           "-",
           "-force-gfx-direct",
@@ -522,7 +522,7 @@
         uewAsyncShaders: true,
         uewDebugPanel: true,
         uewNetPlaceholders: false,
-        uewCacheMB: 320,
+        uewCacheMB: 128,
         uewGpuMB: 1536,
         print: (t) => {
           console.log(t);
@@ -564,33 +564,41 @@
 
       if (parts.length) {
         Module.instantiateWasm = (imports, done) => {
+          // One chunk at a time, and only when the compiler asks for more,
+          // so the whole download never piles up in memory.
           let got = 0;
-          let partsDone = 0;
-          const res = parts.map((u) => fetch(u));
+          let i = 0;
+          let reader = null;
           const body = new ReadableStream({
-            async start(ctl) {
+            async pull(ctl) {
               try {
-                for (let i = 0; i < res.length; i++) {
-                  const r = await res[i];
-                  if (!r.ok) throw new Error(`HTTP ${r.status} for ${parts[i]}`);
-                  const rd = r.body.getReader();
-                  for (;;) {
-                    const { done: end, value } = await rd.read();
-                    if (end) break;
-                    got += value.length;
-                    const mb = Math.round(got / 1048576);
-                    const pct = 8 + (partsDone / parts.length) * 64;
-                    window.__setPvzProgress(
-                      pct,
-                      `Loading engine code… ${Math.round(pct)}%`,
-                      `${mb} MB downloaded (${partsDone + 1}/${parts.length} chunks)`
-                    );
-                    ctl.enqueue(value);
+                for (;;) {
+                  if (!reader) {
+                    if (i >= parts.length) {
+                      window.__setPvzProgress(74, "Compiling WebAssembly… 74%", "Starting runtime…");
+                      ctl.close();
+                      return;
+                    }
+                    const r = await fetch(parts[i]);
+                    if (!r.ok) throw new Error(`HTTP ${r.status} for ${parts[i]}`);
+                    reader = r.body.getReader();
                   }
-                  partsDone++;
+                  const { done: end, value } = await reader.read();
+                  if (end) {
+                    reader = null;
+                    i++;
+                    continue;
+                  }
+                  got += value.length;
+                  const pct = 8 + (i / parts.length) * 64;
+                  window.__setPvzProgress(
+                    pct,
+                    `Loading engine code… ${Math.round(pct)}%`,
+                    `${Math.round(got / 1048576)} MB downloaded (${i + 1}/${parts.length} chunks)`
+                  );
+                  ctl.enqueue(value);
+                  return;
                 }
-                window.__setPvzProgress(74, "Compiling WebAssembly… 74%", "Starting runtime…");
-                ctl.close();
               } catch (err) {
                 ctl.error(err);
               }
