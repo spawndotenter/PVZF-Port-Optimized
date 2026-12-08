@@ -204,7 +204,7 @@
         let queued = false;
         const add = (tag, args) => {
           lines.push(`${(performance.now() / 1000).toFixed(1)}s ${tag}${args.map(fmt).join(" ").slice(0, 600)}`);
-          if (lines.length > 300) lines.shift();
+          if (lines.length > 800) lines.shift();
           if (!queued && open) {
             queued = true;
             setTimeout(() => { queued = false; draw(); }, 200);
@@ -260,6 +260,19 @@
             console.error("WebGPU check failed:", e);
           }
         });
+
+        // if frames stop for 15 s, log what each game thread is doing (once)
+        let lastN = 0, still = 0, dumped = false;
+        setInterval(() => {
+          const m = window.Module, n = (m && m.uewPresents) || 0;
+          still = n && n === lastN && !document.hidden ? still + 1 : 0;
+          lastN = n;
+          if (still >= 15 && !dumped && m._uew_threads) {
+            dumped = true;
+            console.log(`STALL: no new frame for 15 s (frames=${n}). Threads:`);
+            try { m._uew_threads(); } catch (e) { console.error("thread dump failed:", e); }
+          }
+        }, 1000);
 
         // report where things stand if the screen stays idle
         setInterval(() => {
@@ -572,7 +585,7 @@
         uewAsyncShaders: true,
         uewDebugPanel: true,
         uewNetPlaceholders: false,
-        uewCacheMB: 128,
+        uewCacheMB: 320,
         uewGpuMB: 1536,
         print: (t) => {
           console.log(t);
