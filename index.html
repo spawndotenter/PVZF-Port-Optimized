@@ -269,7 +269,7 @@
           lastN = n;
           if (still >= 15 && !dumped && m._uew_threads) {
             dumped = true;
-            console.log(`STALL: no new frame for 15 s (frames=${n}). Threads:`);
+            console.log(`PAUSE: no new frame for 15 s (frames=${n}). Threads:`);
             try { m._uew_threads(); } catch (e) { console.error("thread dump failed:", e); }
           }
         }, 1000);
@@ -277,7 +277,7 @@
         // report where things stand if the screen stays idle
         setInterval(() => {
           const st = window.__pvzLoaderState, m = window.Module;
-          if (st) console.log(`status: ${st.phase} ${st.pct}% frames=${(m && m.uewPresents) || 0}`);
+          if (st) console.log(`status: ${st.phase} ${st.pct}% frames=${(m && m.uewPresents) || 0} dataRead=${(((m && m.uewFiles && m.uewFiles.fetched) || 0) / 1048576).toFixed(1)}MB failedReads=${(m && m.uewFiles && m.uewFiles.failed && m.uewFiles.failed.size) || 0}`);
         }, 10000);
       })();
     </script>
