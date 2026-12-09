@@ -187,7 +187,8 @@
     </style>
 
     <script>
-      // On-screen console: shows from page load, "Console" button hides or shows it
+      window.uewStats = true; // per-file fetch counters for the status log
+        // On-screen console: shows from page load, "Console" button hides or shows it
       (() => {
         const lines = [];
         let box, pre, btn, open = true;
@@ -278,6 +279,13 @@
         setInterval(() => {
           const st = window.__pvzLoaderState, m = window.Module;
           if (st) console.log(`status: ${st.phase} ${st.pct}% frames=${(m && m.uewPresents) || 0} dataRead=${(((m && m.uewFiles && m.uewFiles.fetched) || 0) / 1048576).toFixed(1)}MB failedReads=${(m && m.uewFiles && m.uewFiles.failed && m.uewFiles.failed.size) || 0}`);
+          try {
+            const F = m && m.uewFiles;
+            if (F) {
+              const per = F.per ? [...F.per.entries()].sort((a, b) => b[1].bytes - a[1].bytes).slice(0, 3).map(([id, e]) => `file${id}: ${(e.bytes / 1048576).toFixed(0)}MB in ${e.n} reqs, ${e.uniq.size} unique blocks`).join(" | ") : "";
+              console.log(`fetch: ${F.requests || 0} reqs, avg ${(((F.fetched || 0) / (F.requests || 1)) / 1024).toFixed(0)}KB/req, inflight max ${F.maxInflight || 0}, cache ${F.cache.size} blocks (${(F.cacheBytes / 1048576).toFixed(0)}MB of ${(F.cacheMax / 1048576).toFixed(0)}MB), disk copy ${F.disk && F.disk.on ? "on" : "off"} ${per}`);
+            }
+          } catch (e) {}
         }, 10000);
       })();
     </script>
