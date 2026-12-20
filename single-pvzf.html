@@ -149,41 +149,6 @@
         font: 500 12px/1.35 "Cascadia Mono", "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
         font-variant-numeric: tabular-nums;
       }
-
-      #hud-bar {
-        position: fixed !important;
-        top: 12px !important;
-        right: 12px !important;
-        display: flex !important;
-        gap: 8px !important;
-        z-index: 2147483647 !important;
-        opacity: 0.65;
-        transition: opacity 0.2s ease;
-        pointer-events: auto !important;
-      }
-
-      #hud-bar:hover {
-        opacity: 1;
-      }
-
-      .hud-btn {
-        background: rgba(18, 18, 22, 0.92) !important;
-        color: #fff !important;
-        border: 1px solid rgba(250, 204, 21, 0.75) !important;
-        border-radius: 6px !important;
-        padding: 6px 12px !important;
-        font-size: 11px !important;
-        font-weight: 700 !important;
-        letter-spacing: 0.5px !important;
-        cursor: pointer !important;
-        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-      }
-
-      .hud-btn:hover {
-        background: #facc15 !important;
-        color: #111 !important;
-        border-color: #facc15 !important;
-      }
     </style>
 
     <script>
@@ -207,77 +172,17 @@
           } catch (e) {}
         }
 
-        function ensureHud() {
-          if (!document.body) return;
-          let hud = document.getElementById("hud-bar");
-          if (!hud) {
-            hud = document.createElement("div");
-            hud.id = "hud-bar";
-            hud.innerHTML =
-              '<button class="hud-btn" id="btn-ab" onclick="openCloakedWindow()">about:blank</button>' +
-              '<button class="hud-btn" id="btn-fs" onclick="toggleFullscreen()">Fullscreen</button>';
-            document.body.appendChild(hud);
-          } else if (hud.parentNode !== document.body || document.body.lastElementChild !== hud) {
-            document.body.appendChild(hud);
-          }
-        }
-
         ensureCloak(document);
         window.addEventListener("DOMContentLoaded", () => {
           ensureCloak(document);
-          ensureHud();
         });
         window.addEventListener("load", () => {
           ensureCloak(document);
-          ensureHud();
         });
         setInterval(() => {
           ensureCloak(document);
-          ensureHud();
         }, 500);
       })();
-
-      function openCloakedWindow() {
-        const btn = document.getElementById("btn-ab");
-        const win = window.open("about:blank", "_blank");
-        if (!win || win.closed) {
-          if (btn) {
-            btn.textContent = "Allow Popups!";
-            setTimeout(() => {
-              btn.textContent = "about:blank";
-            }, 3000);
-          }
-          return;
-        }
-
-        try {
-          const clone = document.documentElement.cloneNode(true);
-          clone.querySelectorAll("#hud-bar").forEach((el) => el.remove());
-          win.document.open();
-          win.document.write("<!DOCTYPE html>\n" + clone.outerHTML);
-          win.document.close();
-          win.document.title = "Google Docs";
-        } catch (e) {}
-      }
-
-      function toggleFullscreen() {
-        const target = document.documentElement;
-        if (!document.fullscreenElement) {
-          const req =
-            target.requestFullscreen ||
-            target.webkitRequestFullscreen ||
-            target.mozRequestFullScreen ||
-            target.msRequestFullscreen;
-          if (req) Promise.resolve(req.call(target)).catch(() => {});
-        } else {
-          const exit =
-            document.exitFullscreen ||
-            document.webkitExitFullscreen ||
-            document.mozCancelFullScreen ||
-            document.msExitFullscreen;
-          if (exit) Promise.resolve(exit.call(target)).catch(() => {});
-        }
-      }
     </script>
 
     <script>
@@ -703,11 +608,6 @@
   </head>
 
   <body>
-    <div id="hud-bar">
-      <button class="hud-btn" id="btn-ab" onclick="openCloakedWindow()">about:blank</button>
-      <button class="hud-btn" id="btn-fs" onclick="toggleFullscreen()">Fullscreen</button>
-    </div>
-
     <canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
 
     <div id="status-wrap">
@@ -791,6 +691,29 @@
     <script>
       // phones, Chromebooks and other devices with 4 GB of RAM or less get smaller caches
       const __pvzLowMem = (navigator.deviceMemory || 8) <= 4 || /CrOS|Android|iPhone|iPad|Mobile/.test(navigator.userAgent || "");
+      // Guest memory arena for the emulated game, in MB (see onRuntimeInitialized below). The build's default is
+      // 3584 MB; the title screen uses ~260 MB of it and 1280 MB is the smallest that boots cleanly.
+      // If the game ever runs out anyway, the page remembers a bigger size and reloads (see printErr below).
+      let __pvzArenaMB = __pvzLowMem ? 1280 : 1536;
+      try {
+        const saved = +localStorage.getItem("pvzArenaMB");
+        if (saved > __pvzArenaMB && saved <= 3584) __pvzArenaMB = saved;
+      } catch (e) {}
+      let __pvzArenaUsed = 3584;
+      // Unity's own message, and the emulator's warnings when guest memory runs short (it can then stall instead of
+      // failing outright). None of them appear in a normal boot at 1280 MB or more.
+      const __pvzOomRe = /Could not allocate memory: System out of memory|\[mem\] out of guest memory|\[mem\] folded region .* can't grow past/i;
+      const __pvzOutOfMemory = (t) => {
+        if (__pvzArenaUsed >= 3584 || window.__pvzArenaBumped || /[?&]arenamb=/.test(location.search)) return false;
+        window.__pvzArenaBumped = true;
+        const next = Math.min(3584, __pvzArenaUsed + 512);
+        try {
+          localStorage.setItem("pvzArenaMB", String(next));
+        } catch (e) {}
+        console.warn(`[pvz] game ran out of memory with a ${__pvzArenaUsed} MB arena; reloading with ${next} MB`);
+        setTimeout(() => location.reload(), 300);
+        return true;
+      };
 
       const parts = [
         "game.wasm.0",
@@ -875,6 +798,7 @@
         uewGpuMB: __pvzLowMem ? 512 : 1024,
         print: (t) => {
           console.log(t);
+          if (typeof t === "string" && __pvzOomRe.test(t)) __pvzOutOfMemory(t);
           if (typeof t === "string") {
             const st = window.__pvzLoaderState;
             if (st && !st.dismissed && !st.failed) {
@@ -891,6 +815,7 @@
         },
         printErr: (t) => {
           console.log(t);
+          if (typeof t === "string" && __pvzOomRe.test(t)) __pvzOutOfMemory(t);
           if (typeof t === "string" && /Fatal error:/i.test(t) && typeof window.__failPvzLoader === "function") {
             window.__failPvzLoader(t.replace(/^\[messagebox\]\s*/i, ""));
           }
@@ -903,6 +828,22 @@
           }
         },
         onRuntimeInitialized: () => {
+          // The emulator reserves its whole guest-memory arena up front at the start of main(): a size in MB kept at
+          // address 112224 in the wasm's static data (3584 MB in this build). Windows browsers count all of it as used
+          // memory although the game touches only a fraction, so it is set smaller here, before main() runs.
+          // ?arenamb=<MB> overrides it (e.g. to raise it back if a late level runs out of memory).
+          try {
+            const ARENA_MB_ADDR = 112224;
+            if (HEAPU32[ARENA_MB_ADDR >> 2] === 3584 && HEAPU32[(ARENA_MB_ADDR >> 2) + 1] === 0) {
+              const q = +new URLSearchParams(location.search).get("arenamb");
+              const mb = q >= 256 && q <= 3584 ? q : __pvzArenaMB;
+              HEAPU32[ARENA_MB_ADDR >> 2] = mb;
+              __pvzArenaUsed = mb;
+              console.log(`[pvz] guest memory arena: ${mb} MB (was 3584 MB)`);
+            }
+          } catch (e) {
+            console.warn("[pvz] could not set the memory arena size:", e);
+          }
           const st = window.__pvzLoaderState;
           if (st && !st.dismissed && !st.failed) {
             st.phase = "data";
