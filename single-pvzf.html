@@ -290,8 +290,44 @@
         const CDN_BASES = [JSDELIVR_BASE, RAW_BASE];
 
         // In-memory full-shard cache so Range requests slice locally instead of hitting raw.githubusercontent.com's broken 206 Range handler
-        const shardBufferCache = new Map();
+        // Data shards: kept on disk (Cache Storage) and served as Blob slices the browser reads from disk. Where
+        // Cache Storage is unavailable (some embeds), only a few shards stay in memory. The old loader kept every
+        // shard it ever downloaded as an ArrayBuffer (up to ~450 MB, more with the copies made per range read).
+        const SHARD_CACHE_NAME = "pvzrh-shards-v3";
+        const shardLowMem = (navigator.deviceMemory || 8) <= 4 || /CrOS|Android|iPhone|iPad|Mobile/.test(navigator.userAgent || "");
+        const SHARD_MEM_MAX = (shardLowMem ? 40 : 100) << 20;
+        const shardBlobCache = new Map(); // relPath -> { blob, disk }
+        let shardMemBytes = 0;
         const shardInflight = new Map();
+        let shardStorePromise = null;
+        function openShardStore() {
+          if (!shardStorePromise) {
+            shardStorePromise = (async () => {
+              try {
+                if (typeof caches === "undefined" || !window.isSecureContext) return null;
+                return await caches.open(SHARD_CACHE_NAME);
+              } catch (e) {
+                return null;
+              }
+            })();
+          }
+          return shardStorePromise;
+        }
+        function rememberShard(relPath, blob, disk) {
+          const prev = shardBlobCache.get(relPath);
+          if (prev) {
+            shardBlobCache.delete(relPath);
+            if (!prev.disk) shardMemBytes -= prev.blob.size;
+          }
+          shardBlobCache.set(relPath, { blob, disk });
+          if (!disk) shardMemBytes += blob.size;
+          // disk-backed handles are cheap, but keep the map bounded too
+          while (shardBlobCache.size > 1 && (shardMemBytes > SHARD_MEM_MAX || shardBlobCache.size > 64)) {
+            const [k, v] = shardBlobCache.entries().next().value;
+            shardBlobCache.delete(k);
+            if (!v.disk) shardMemBytes -= v.blob.size;
+          }
+        }
 
         window.__pvzLoaderState = {
           phase: "boot",
@@ -429,7 +465,7 @@
         }
 
         function buildSlicedResponse(fullBuf, rangeHeader) {
-          const total = fullBuf.byteLength;
+          const total = fullBuf.size;
           if (!rangeHeader) {
             return new Response(fullBuf, {
               status: 200,
@@ -448,14 +484,14 @@
           }
           const start = Math.min(parseInt(m[1], 10), total);
           const end = m[2] !== "" ? Math.min(parseInt(m[2], 10), Math.max(0, total - 1)) : Math.max(0, total - 1);
-          const slice = end >= start ? fullBuf.slice(start, end + 1) : new ArrayBuffer(0);
+          const slice = end >= start ? fullBuf.slice(start, end + 1) : new Blob([]);
 
           return new Response(slice, {
             status: 206,
             statusText: "Partial Content",
             headers: {
               "Content-Type": "application/octet-stream",
-              "Content-Length": String(slice.byteLength),
+              "Content-Length": String(slice.size),
               "Content-Range": `bytes ${start}-${end}/${total}`,
               "Accept-Ranges": "bytes"
             }
@@ -465,8 +501,10 @@
         const baseFetch = window.fetch.bind(window);
 
         async function loadFullDataShard(relPath) {
-          if (shardBufferCache.has(relPath)) {
-            return shardBufferCache.get(relPath);
+          const hit = shardBlobCache.get(relPath);
+          if (hit) {
+            rememberShard(relPath, hit.blob, hit.disk);
+            return hit.blob;
           }
           if (shardInflight.has(relPath)) {
             return shardInflight.get(relPath);
@@ -483,8 +521,20 @@
 
             // Fetch full file (no Range header) from raw.githubusercontent.com first, falling back to jsDelivr
             const urls = [RAW_BASE + relPath, JSDELIVR_BASE + relPath];
+            const cacheKey = RAW_BASE + relPath;
             let lastErr;
             try {
+              let store = await openShardStore();
+              if (store) {
+                try {
+                  const cached = await store.match(cacheKey);
+                  const blob = cached ? await cached.blob() : null;
+                  if (blob && blob.size > 0) {
+                    rememberShard(relPath, blob, true);
+                    return blob;
+                  }
+                } catch (e) {}
+              }
               for (const url of urls) {
                 try {
                   const res = await baseFetch(url, { method: "GET", mode: "cors", credentials: "omit" });
@@ -492,9 +542,35 @@
                     lastErr = new Error(`HTTP ${res.status} for ${url}`);
                     continue;
                   }
-                  const buf = await res.arrayBuffer();
-                  shardBufferCache.set(relPath, buf);
-                  return buf;
+                  if (store) {
+                    try {
+                      // streamed straight to disk, never held whole in memory
+                      await store.put(
+                        cacheKey,
+                        new Response(res.body, { status: 200, headers: { "Content-Type": "application/octet-stream" } })
+                      );
+                      const stored = await store.match(cacheKey);
+                      const blob = stored ? await stored.blob() : null;
+                      if (blob && blob.size > 0) {
+                        rememberShard(relPath, blob, true);
+                        return blob;
+                      }
+                      lastErr = new Error(`Empty shard for ${url}`);
+                    } catch (e) {
+                      // out of storage: fall back to keeping a few shards in memory from now on
+                      lastErr = e;
+                      store = null;
+                      shardStorePromise = Promise.resolve(null);
+                    }
+                    if (res.bodyUsed) continue;
+                  }
+                  const blob = await res.blob();
+                  if (!blob.size) {
+                    lastErr = new Error(`Empty shard for ${url}`);
+                    continue;
+                  }
+                  rememberShard(relPath, blob, false);
+                  return blob;
                 } catch (e) {
                   lastErr = e;
                 }
@@ -533,7 +609,7 @@
 
           const relPath = getRepoRelPath(primary);
 
-          // For all data/* shards: cache full ArrayBuffer once and serve local 206 byte ranges cleanly
+          // For all data/* shards: keep the full shard once (on disk when possible) and serve local 206 byte ranges
           if (relPath && /^data\//i.test(relPath)) {
             const rangeHeader = extractRangeHeader(input, init);
             const fullBuf = await loadFullDataShard(relPath);
@@ -713,6 +789,9 @@
     </script>
 
     <script>
+      // phones, Chromebooks and other devices with 4 GB of RAM or less get smaller caches
+      const __pvzLowMem = (navigator.deviceMemory || 8) <= 4 || /CrOS|Android|iPhone|iPad|Mobile/.test(navigator.userAgent || "");
+
       const parts = [
         "game.wasm.0",
         "game.wasm.1",
@@ -787,8 +866,13 @@
         uewAsyncShaders: true,
         uewDebugPanel: true,
         uewNetPlaceholders: false,
-        uewCacheMB: 320,
-        uewGpuMB: 1536,
+        // the shard loader above keeps each data shard on disk already; the runtime's own disk copy would store all
+        // ~450 MB a second time and download every shard in the background while the game runs
+        uewDiskCache: false,
+        // In-memory cache of game file blocks: sized to the device (navigator.deviceMemory is in GB, capped at 8).
+        // Blocks dropped from it are read back from the browser's disk cache, so a small cache costs little.
+        uewCacheMB: __pvzLowMem ? 64 : 160,
+        uewGpuMB: __pvzLowMem ? 512 : 1024,
         print: (t) => {
           console.log(t);
           if (typeof t === "string") {
@@ -831,12 +915,21 @@
         Module.instantiateWasm = (imports, done) => {
           let got = 0;
           let partsDone = 0;
-          const res = parts.map((u) => fetch(u));
+          // only a few chunks in flight at once (was all 34 = ~660 MB requested at the same time)
+          const AHEAD = __pvzLowMem ? 2 : 4;
+          const res = [];
+          const want = (i) => {
+            if (i < parts.length && !res[i]) res[i] = fetch(parts[i]);
+          };
+          for (let i = 0; i < AHEAD; i++) want(i);
           const body = new ReadableStream({
             async start(ctl) {
               try {
-                for (let i = 0; i < res.length; i++) {
+                for (let i = 0; i < parts.length; i++) {
+                  want(i);
+                  want(i + AHEAD);
                   const r = await res[i];
+                  res[i] = true;
                   if (!r.ok) throw new Error(`HTTP ${r.status} for ${parts[i]}`);
                   const rd = r.body.getReader();
                   for (;;) {

@@ -1035,7 +1035,7 @@ var ENVIRONMENT_IS_SHELL = !ENVIRONMENT_IS_WEB && !ENVIRONMENT_IS_NODE && !ENVIR
   });
   const keep = args => {
     lines.push(`${(performance.now() / 1e3).toFixed(1)} ${Array.from(args).map(a => typeof a === "string" ? a : String(a)).join(" ")}`);
-    if (lines.length > 2e5) lines.splice(0, 5e4);
+    if (lines.length > 6e3) lines.splice(0, 1e3);
   };
   // ?logpost=1: every line also goes to the local server (unitywasm serve writes session.log), queued by the browser at
   // once, so it arrives even when the page stops responding afterwards

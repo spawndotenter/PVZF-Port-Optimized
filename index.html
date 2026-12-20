@@ -448,6 +448,9 @@
     </script>
 
     <script>
+      // phones, Chromebooks and other devices with 4 GB of RAM or less get smaller caches
+      const __pvzLowMem = (navigator.deviceMemory || 8) <= 4 || /CrOS|Android|iPhone|iPad|Mobile/.test(navigator.userAgent || "");
+
       const parts = [
         "game.wasm.0",
         "game.wasm.1",
@@ -522,8 +525,13 @@
         uewAsyncShaders: true,
         uewDebugPanel: true,
         uewNetPlaceholders: false,
-        uewCacheMB: 320,
-        uewGpuMB: 1536,
+        // the service worker keeps each data shard on disk already; the runtime's own disk copy would store all
+        // ~450 MB a second time and download every shard in the background while the game runs
+        uewDiskCache: true, // set just before game.js loads, once it is known whether the service worker is in control
+        // In-memory cache of game file blocks: sized to the device (navigator.deviceMemory is in GB, capped at 8).
+        // Blocks dropped from it are read back from the browser's disk cache, so a small cache costs little.
+        uewCacheMB: __pvzLowMem ? 64 : 160,
+        uewGpuMB: __pvzLowMem ? 512 : 1024,
         print: (t) => {
           console.log(t);
           if (typeof t === "string") {
@@ -566,12 +574,21 @@
         Module.instantiateWasm = (imports, done) => {
           let got = 0;
           let partsDone = 0;
-          const res = parts.map((u) => fetch(u));
+          // only a few chunks in flight at once (was all 34 = ~660 MB requested at the same time)
+          const AHEAD = __pvzLowMem ? 2 : 4;
+          const res = [];
+          const want = (i) => {
+            if (i < parts.length && !res[i]) res[i] = fetch(parts[i]);
+          };
+          for (let i = 0; i < AHEAD; i++) want(i);
           const body = new ReadableStream({
             async start(ctl) {
               try {
-                for (let i = 0; i < res.length; i++) {
+                for (let i = 0; i < parts.length; i++) {
+                  want(i);
+                  want(i + AHEAD);
                   const r = await res[i];
+                  res[i] = true;
                   if (!r.ok) throw new Error(`HTTP ${r.status} for ${parts[i]}`);
                   const rd = r.body.getReader();
                   for (;;) {
@@ -615,15 +632,15 @@
       (async function ensureSwAndBoot() {
         if ("serviceWorker" in navigator && window.isSecureContext) {
           try {
-            const reg = await navigator.serviceWorker.register("./coi-serviceworker.js?v=3");
+            const reg = await navigator.serviceWorker.register("./coi-serviceworker.js?v=4");
             await reg.update().catch(() => {});
             await navigator.serviceWorker.ready;
 
-            // If the page is not yet controlled by the active v3 worker, reload once so all workers inherit it
+            // If the page is not yet controlled by the active v4 worker, reload once so all workers inherit it
             const activeScript = navigator.serviceWorker.controller && navigator.serviceWorker.controller.scriptURL;
-            if (!activeScript || !activeScript.includes("v=3")) {
-              if (sessionStorage.getItem("__pvzSwV3Reloaded") !== "1") {
-                sessionStorage.setItem("__pvzSwV3Reloaded", "1");
+            if (!activeScript || !activeScript.includes("v=4")) {
+              if (sessionStorage.getItem("__pvzSwV4Reloaded") !== "1") {
+                sessionStorage.setItem("__pvzSwV4Reloaded", "1");
                 window.location.reload();
                 return;
               }
@@ -632,6 +649,8 @@
             console.warn("ServiceWorker registration warning:", e);
           }
         }
+
+        Module.uewDiskCache = !(navigator.serviceWorker && navigator.serviceWorker.controller);
 
         window.__setPvzProgress(5, "Downloading WASM chunks… 5%", "Streaming 34 WebAssembly chunks…");
         const s = document.createElement("script");
